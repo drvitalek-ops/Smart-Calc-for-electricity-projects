@@ -85,7 +85,7 @@ def apply_quote_changes(db,pid,quote,baseline=None,*,force_product_lines=(),sele
                     parameters['ip']=int(match[1])
                 else:parameters.pop('ip',None)
             if changed('comment'):values['comment']=line.comment
-            if changed('room') and line.room.strip():
+            if changed('room') and line.room.strip() and not line.room_group_only:
                 room=next((room for room in rooms if room.name==line.room and room.page_id in (None,item.page_id)),None)
                 if room:values['room_id']=room.id
             if changed('product_id'):

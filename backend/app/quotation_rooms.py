@@ -7,10 +7,51 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from .models import Element
 
-def calculated_rows(db,pid,layout):
+
+def sync_room_groups(db,pid,quote,elements):
+    """Follow physical room changes on reads; explicit CP groups stay authored."""
+    if quote.room_layout!='rooms':return quote
+    import hashlib
+    from .models import Room
+    from .quotations import source_key,totals
+    rooms={room.id:room for room in db.scalars(select(Room).where(Room.project_id==pid))}
+    result=[]
+    for original in quote.lines:
+        if not original.source_ids or original.room_group_only or 'room' in original.overrides:
+            result.append(original);continue
+        groups={}
+        for eid in original.source_ids:
+            item=elements.get(eid)
+            if item is None:continue
+            physical=rooms.get(item.room_id);name=physical.name if physical else 'Без помещения'
+            name=quote.room_aliases.get('' if name.strip()=='Без помещения' else name.strip(),name)
+            groups.setdefault(name,[]).append(item)
+        if not groups or len(groups)>1 and original.quantity_override is not None:
+            result.append(original);continue
+        parts=[]
+        for index,name in enumerate(sorted(groups,key=lambda name:(name!=original.room,min(item.id for item in groups[name])))):
+            line=original.model_copy(deep=True);line.room=name
+            if len(groups)>1:
+                if index:line.id=hashlib.sha256(f'{original.id}:room:{name}'.encode()).hexdigest()[:40]
+                line.source_ids=sorted(item.id for item in groups[name]);line.source_key=source_key({'element_ids':line.source_ids});line.source_signature=''
+                key='length' if line.unit=='м' else 'quantity'
+                quantity=sum((Decimal(str(item.parameters.get(key,0 if key=='length' else 1))) for item in groups[name]),Decimal(0))
+                line.quantity=line.calculated_quantity=quantity.quantize(Decimal('.001'),rounding=ROUND_HALF_UP)
+            parts.append(line)
+        before=quote.model_copy(update={'lines':[original]});after=quote.model_copy(update={'lines':parts})
+        if len(parts)>1 and any(totals(before,mode)['totals']!=totals(after,mode)['totals'] for mode in ('client','partner')):
+            result.append(original)
+        else:result.extend(parts)
+    if len(result)>5000:raise HTTPException(422,'Распределение помещений создаст больше 5000 строк КП. Сократите число позиций.')
+    quote.lines=result
+    return quote
+
+def calculated_rows(db,pid,layout,aliases=None):
     from .main import report_rows
     from .frame_goods import physical_key
     rows=[row for row in report_rows(db,pid)['rows'] if row['quantity']>0]
+    if aliases:
+        rows=[{**row,'room':aliases.get('' if row['room'].strip()=='Без помещения' else row['room'].strip(),row['room'])} for row in rows]
     rows=[{**row,'frame_quantities':{physical_key(row):row['quantity']},'frame_sources':{gid:physical_key(row) for gid in row.get('frame_ids',[])}} if row['category']=='Рамки' and not row.get('element_ids') else row for row in rows]
     if layout=='legacy':return rows
     frame_labels={}
@@ -91,7 +132,7 @@ def regroup_quote(db,pid,quote,target):
         quote.room_layout=target;inherit_prices(quote)
     linked=[line for line in quote.lines if line.source_key]
     if not linked:raise HTTPException(422,'Сначала добавьте позиции с плана кнопкой «Обновить из расчёта»')
-    rows=calculated_rows(db,pid,target)
+    rows=calculated_rows(db,pid,target,quote.room_aliases)
     rows=filter_frames(rows,set(quote.excluded_frame_keys)) if quote.plan_frame_snapshot_ids is None else filter_frame_ids(rows,set(quote.excluded_frame_ids))
     owners={eid:line for line in linked for eid in line.source_ids}
     frame_owners={gid:line for line in linked for gid in line.source_frame_ids}

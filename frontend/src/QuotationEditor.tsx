@@ -10,9 +10,10 @@ import {quoteNumberIssues,type QuoteNumberIssue} from "./quotationValidation";
 import {priceIdentity,priceConflicts,exportIssues,exportAlarm} from "./quotationPrices";
 import DecimalInput,{decimalIssue,decimalValue} from "./DecimalInput";
 import {api,apiFetch,errorMessage} from "./errors";
-import {moveQuoteLine,QUOTE_LINE_DRAG} from "./quotationOrder";
+import {moveQuoteLine,moveQuoteLines,QUOTE_LINE_DRAG} from "./quotationOrder";
 import ImageField,{imagePaste,prepareImage,imageDrop,imageDragOver} from "./ImageField";
 import SearchInput from "./SearchInput";
+import {renameRoomGroup,putRowsInRoom} from "./quotationRoomGroups";
 import ProductSearchInput from "./ProductSearchInput";
 import {quotationColors,quotationColor,type QuoteStyle} from "./quotationTheme";
 import QuotationPreview from "./QuotationPreview";
@@ -25,13 +26,14 @@ import "./QuotationEditor.css";
 export type QuotationKind = { id:number; name:string; category:string; unit:string; active:boolean };
 type Line = {
   id:string; source_key:string; source_signature?:string; source_ids:number[]; source_frame_ids?:string[]; frame_variant?:string; type_id:number|null; product_id:number|null;
-  name:string; sku:string; manufacturer:string; ip?:string; room:string; description:string; comment?:string; quantity:string;
+  name:string; sku:string; manufacturer:string; ip?:string; room:string;room_group_only?:boolean; description:string; comment?:string; quantity:string;
   quantity_override?:string|null; calculated_quantity?:string|null; overrides?:string[];
   unit:"шт"|"м"; unit_price:string; currency:string; discount:string|null; image:string;
 };
 type Prices = {lines:(Line & {total:string;base_total:string;discount_amount:string;effective_discount:string})[];
   totals:Record<string,{base:string;discount:string;total:string}>};
 type Quote = {
+  room_aliases?:Record<string,string>;
   merged_line_ids?:Record<string,string>;
   style?:QuoteStyle;revision:number;catalog_links_version?:number;catalog_link_issues?:Record<string,string>;plan_sync?:boolean|null;plan_snapshot_ids?:number[]|null;excluded_plan_ids?:number[];plan_frame_snapshot_keys?:string[]|null;excluded_frame_keys?:string[];plan_frame_snapshot_ids?:string[]|null;excluded_frame_ids?:string[]; room_layout?:'combined'|'rooms'|'legacy'; number:string; date:string; title:string; seller:string; customer:string;
   contact:string; terms:string; global_discount:string; lines:Line[];
@@ -91,17 +93,22 @@ export default function QuotationEditor({projectId,quotationId,projectName,rooms
     setNewProduct(current=>current?.existingId===after.id?rebaseCatalogue(current,old,next):current);
   },[catalogue]);
   const [roomFilter,setRoomFilter]=useState<string|null>(null),[activeLineId,setActiveLineId]=useState<string|null>(null),[editingLineId,setEditingLineId]=useState<string|null>(null);
+  const [roomEditor,setRoomEditor]=useState<{source:string;target:string;name:string;choice:'source'|'target'|'custom';mode:'rename'|'merge'}|null>(null);
+  const [selectionRoom,setSelectionRoom]=useState('');
+  const dragIds=useRef<string[]>([]),dragKind=useRef<'lines'|'room'>('lines');
   const [expandedRows,setExpandedRows]=useState<ReadonlySet<string>>(new Set());
   const [draggedId,setDraggedId]=useState<string|null>(null),[dropTarget,setDropTarget]=useState<{id:string;after:boolean}|null>(null);
   const dragSource=useRef<string|null>(null),dragY=useRef<number|null>(null),tableWrap=useRef<HTMLDivElement>(null);
   useEffect(()=>{
     const wrap=tableWrap.current,head=wrap?.querySelector('thead');if(!wrap||!head)return;
-    const measure=()=>wrap.style.setProperty('--quotation-table-head-height',head.getBoundingClientRect().height+'px');
-    measure();const observer=new ResizeObserver(measure);observer.observe(head);return()=>observer.disconnect();
+    const measure=()=>{wrap.style.setProperty('--quotation-table-head-height',head.getBoundingClientRect().height+'px');wrap.style.setProperty('--quotation-table-view-width',wrap.clientWidth+'px');};
+    measure();const observer=new ResizeObserver(measure);observer.observe(head);observer.observe(wrap);return()=>observer.disconnect();
   },[quoteTool,preview,Boolean(doc)]);
   const normalizeRoom=(value:string)=>value.trim()==='Без помещения'?'':value.trim();
   const roomChoices=useMemo(()=>[...new Set([...(doc?.lines.map(line=>normalizeRoom(line.room))??[]),...rooms.map(room=>normalizeRoom(room.name))])].filter(Boolean),[doc?.lines,rooms]);
   const grouped=Boolean(doc?.lines.some(line=>normalizeRoom(line.room)));
+  const roomGroups=useMemo(()=>{const result=new Map<string,{members:Line[];selected:number}>();for(const line of doc?.lines??[]){const key=normalizeRoom(line.room),entry=result.get(key)??{members:[],selected:0};entry.members.push(line);if(selectedLineIds.has(line.id))entry.selected++;result.set(key,entry);}return result;},[doc?.lines,selectedLineIds]);
+  const roomTargets=[...roomGroups.keys()].filter(Boolean);
   function expandRow(id:string,open=true){setExpandedRows(current=>{const next=new Set(current);if(open)next.add(id);else next.delete(id);return next;});}
   useEffect(()=>{
     if(!draggedId)return;
@@ -152,7 +159,7 @@ export default function QuotationEditor({projectId,quotationId,projectName,rooms
   async function applyQuoteProperties(values:Record<string,string>){
     if(!docRef.current)return;setError('');
     if(values.currency!==undefined&&!/^[A-Z]{3}$/.test(values.currency.toUpperCase())){const message='Валюта должна состоять из трёх латинских букв';setError(message);throw Error(message);}
-    const patch={...values,...(values.currency!==undefined?{currency:values.currency.toUpperCase()}:{}),...(values.discount===''?{discount:null}:{})} as Partial<Line>;
+    const patch={...values,...(values.room!==undefined?{room_group_only:true}:{}),...(values.currency!==undefined?{currency:values.currency.toUpperCase()}:{}),...(values.discount===''?{discount:null}:{})} as Partial<Line>;
     const current=docRef.current,general=current.room_layout==='combined'||current.room_layout==='legacy'&&!current.lines.some(line=>normalizeRoom(line.room));
     const priceKeys=new Set(bulkLines.map(priceIdentity)),allowed=['name','sku','manufacturer','room','description','ip','unit_price','currency','image'];
     change(quote=>({...quote,lines:quote.lines.map(line=>{
@@ -169,7 +176,7 @@ export default function QuotationEditor({projectId,quotationId,projectName,rooms
   const history=useRef<Quote[]>([]),future=useRef<Quote[]>([]),lastChange=useRef(0);
   const standalone=quotationId!==undefined;
   const base=standalone ? "/quotations/"+quotationId : "/projects/"+projectId+"/quotation";
-  function apply(value:Quote) {savedDocument.current=value;calculatedKey.current=priceRequest(value);setDoc(value);setPrices(value);setDirty(false);setCalculating(false);history.current=[];future.current=[];lastChange.current=0;}
+  function apply(value:Quote) {const ids=new Set(value.lines.map(line=>line.id));setSelectedLineIds(current=>new Set([...current].map(id=>value.merged_line_ids?.[id]??id).filter(id=>ids.has(id))));savedDocument.current=value;calculatedKey.current=priceRequest(value);setDoc(value);setPrices(value);setDirty(false);setCalculating(false);history.current=[];future.current=[];lastChange.current=0;}
   async function work(action:()=>Promise<void>) {
     setBusy(true);setError("");setMessage("");
     try {await action();} catch(error) {setError(errorMessage(error,"Ошибка"));}
@@ -180,7 +187,7 @@ export default function QuotationEditor({projectId,quotationId,projectName,rooms
     apply(value);lastCatalogue.current=products;
   }
   useEffect(()=>{void work(load);},[base]);
-  useEffect(()=>{onDirtyChange(dirty||quoteBulkDirty||Boolean(newProduct)||Boolean(imported));},[dirty,quoteBulkDirty,newProduct,imported,onDirtyChange]);
+  useEffect(()=>{onDirtyChange(dirty||quoteBulkDirty||Boolean(newProduct)||Boolean(imported)||Boolean(roomEditor));},[dirty,quoteBulkDirty,newProduct,imported,roomEditor,onDirtyChange]);
   useEffect(()=>{onBusyChange(busy||productImageBusy);},[busy,productImageBusy,onBusyChange]);
   useEffect(()=>()=>{onDirtyChange(false);onBusyChange(false);},[onDirtyChange,onBusyChange]);
   useEffect(()=>{
@@ -218,7 +225,7 @@ export default function QuotationEditor({projectId,quotationId,projectName,rooms
   }
   function moveLine(id:string,target:string,after=false){
     const current=docRef.current;if(!current)return;
-    const next=moveQuoteLine(current.lines,id,target,after);if(next===current.lines)return;
+    const next=dragSource.current===id?moveQuoteLines(current.lines,new Set(dragIds.current),target,after):moveQuoteLine(current.lines,id,target,after);if(next===current.lines)return;
     change(quote=>({...quote,lines:next}),true);setActiveLineId(id);setMessage('Позиция перемещена. Ctrl+Z — отменить.');
   }
   function moveToPosition(id:string){
@@ -227,7 +234,7 @@ export default function QuotationEditor({projectId,quotationId,projectName,rooms
     const number=Number(answer.trim());if(!Number.isInteger(number)||number<1||number>current.lines.length){setError('Введите целый номер от 1 до '+current.lines.length);return;}
     const index=current.lines.findIndex(line=>line.id===id);moveLine(id,current.lines[number-1].id,index<number-1);setLineQuery('');setRoomFilter(null);setLinePage(Math.floor((number-1)/linePageSize));requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>(`[data-quote-line="${CSS.escape(id)}"] .quote-drag-handle`)?.focus());
   }
-  function endDrag(){dragSource.current=null;dragY.current=null;setDraggedId(null);setDropTarget(null);}
+  function endDrag(){dragIds.current=[];dragSource.current=null;dragY.current=null;setDraggedId(null);setDropTarget(null);}
   function rowDragOver(event:React.DragEvent<HTMLTableRowElement>,id:string){
     if(event.dataTransfer.types.includes('Files')){imageDragOver(event);return;}
     if(!dragSource.current||!event.dataTransfer.types.includes(QUOTE_LINE_DRAG))return;
@@ -239,12 +246,50 @@ export default function QuotationEditor({projectId,quotationId,projectName,rooms
     if(event.dataTransfer.types.includes('Files')){imageDrop(event,file=>void upload(file,image=>editLine(id,{image})));return;}
     if(!event.dataTransfer.types.includes(QUOTE_LINE_DRAG))return;
     event.preventDefault();event.stopPropagation();
-    try{const payload=JSON.parse(event.dataTransfer.getData(QUOTE_LINE_DRAG));if(payload.base===base&&payload.id===dragSource.current){const rect=event.currentTarget.getBoundingClientRect();moveLine(payload.id,id,event.clientY>rect.top+rect.height/2);}}catch{}finally{endDrag();}
+    try{const payload=JSON.parse(event.dataTransfer.getData(QUOTE_LINE_DRAG));if(payload.base===base&&payload.id===dragSource.current){const rect=event.currentTarget.getBoundingClientRect(),after=event.clientY>rect.top+rect.height/2,current=docRef.current,target=current?.lines.find(line=>line.id===id);
+      if(target&&dragKind.current==='lines'){const ids=new Set(dragIds.current);change(quote=>({...quote,lines:moveQuoteLines(putRowsInRoom(quote.lines,ids,target.room),ids,id,after)}),true);}
+      else if(target&&current){const members=current.lines.filter(line=>normalizeRoom(line.room)===normalizeRoom(target.room));moveLine(payload.id,after?members.at(-1)!.id:members[0].id,after);}}
+}catch{}finally{endDrag();}
+  }
+  function beginRowsDrag(event:React.DragEvent,ids:string[],kind:'lines'|'room'='lines'){
+    if(busy||!ids.length){event.preventDefault();return;}
+    event.stopPropagation();dragIds.current=ids;dragKind.current=kind;dragSource.current=ids[0];dragY.current=event.clientY;setDraggedId(ids[0]);setActiveLineId(ids[0]);
+    event.dataTransfer.effectAllowed='move';event.dataTransfer.setData(QUOTE_LINE_DRAG,JSON.stringify({base,id:ids[0]}));
+  }
+  function selectRoom(group:string,checked:boolean){
+    setSelectedLineIds(current=>{const next=new Set(current);for(const line of docRef.current?.lines??[])if(normalizeRoom(line.room)===group){if(checked)next.add(line.id);else next.delete(line.id);}return next;});
+  }
+  function removeRows(ids:ReadonlySet<string>){
+    if(!ids.size||!confirm('Удалить выбранные позиции из КП ('+ids.size+')? Объекты плана останутся. Ctrl+Z — отменить.'))return;
+    change(current=>({...current,lines:current.lines.filter(line=>!ids.has(line.id))}),true);setSelectedLineIds(new Set());setMessage('Позиции удалены из КП. Ctrl+Z — отменить.');
+  }
+  function openRoomEditor(source:string,mode:'rename'|'merge'){
+    setError('');setRoomEditor({source,target:roomTargets.find(room=>room!==source)??'',name:source,choice:mode==='merge'?'target':'custom',mode});
+  }
+  function saveRoomEditor(){
+    if(!roomEditor)return;
+    const {source,target,choice,mode}=roomEditor,name=(mode==='merge'&&choice==='source'?(source||'Без помещения'):mode==='merge'&&choice==='target'?target:roomEditor.name).trim();
+    if(!name){setError('Укажите название помещения');return;}
+    change(current=>{let next={...current,...renameRoomGroup(current.lines,current.room_aliases??{},source,name)};
+      if(mode==='merge'&&target!==source)next={...next,...renameRoomGroup(next.lines,next.room_aliases??{},target,name)};
+      const order=new Map<string,number>();for(const line of next.lines){const key=normalizeRoom(line.room);if(!order.has(key))order.set(key,order.size);}
+      return {...next,lines:[...next.lines].sort((a,b)=>order.get(normalizeRoom(a.room))!-order.get(normalizeRoom(b.room))!)};
+    },true);setRoomEditor(null);setRoomFilter(null);setLinePage(0);setMessage('Группы помещений изменены в КП. Ctrl+Z — отменить.');
+  }
+  function roomDrop(event:React.DragEvent<HTMLTableRowElement>,group:string){
+    if(!event.dataTransfer.types.includes(QUOTE_LINE_DRAG)||!dragSource.current)return;
+    event.preventDefault();event.stopPropagation();
+    const ids=new Set(dragIds.current),members=docRef.current?.lines.filter(line=>normalizeRoom(line.room)===group&&!ids.has(line.id))??[];
+    if(members.length){
+      if(dragKind.current==='room')moveLine(dragSource.current,members[0].id);
+      else change(current=>({...current,lines:moveQuoteLines(putRowsInRoom(current.lines,ids,group),ids,members.at(-1)!.id,true)}),true);
+    }endDrag();
   }
   function groupLines(){
     change(current=>{const order=new Map<string,number>();for(const line of current.lines){const room=normalizeRoom(line.room);if(!order.has(room))order.set(room,order.size);}return {...current,lines:[...current.lines].sort((a,b)=>order.get(normalizeRoom(a.room))!-order.get(normalizeRoom(b.room))!)};},true);setLinePage(0);
   }
   function editLine(id:string,patch:Partial<Line>) {
+    if(Object.hasOwn(patch,'room'))patch={...patch,room_group_only:true};
     change(current=>{
       const source=current.lines.find(line=>line.id===id),key=source?priceIdentity(source):'';
       const general=current.room_layout==='combined'||current.room_layout==='legacy'&&!current.lines.some(line=>normalizeRoom(line.room));
@@ -264,13 +309,13 @@ export default function QuotationEditor({projectId,quotationId,projectName,rooms
   }
   useEffect(()=>{
     const key=(event:KeyboardEvent)=>{
-      if(newProduct || imported || attachOpen || (event.target as HTMLElement|null)?.closest('[role="dialog"]') || (event.target as HTMLElement|null)?.matches("input,textarea,select,[contenteditable=true]"))return;
+      if(newProduct || imported || attachOpen || roomEditor || (event.target as HTMLElement|null)?.closest('[role="dialog"]') || (event.target as HTMLElement|null)?.matches("input,textarea,select,[contenteditable=true]"))return;
       if((event.ctrlKey||event.metaKey)&&["z","я","y","н"].includes(event.key.toLowerCase())){
         event.preventDefault();undo(event.shiftKey||["y","н"].includes(event.key.toLowerCase()));
       }
     };
     window.addEventListener("keydown",key);return()=>window.removeEventListener("keydown",key);
-  },[doc,busy,newProduct,imported,attachOpen]);
+  },[doc,busy,newProduct,imported,attachOpen,roomEditor]);
   useEffect(()=>{
     if(!doc||busy||lastCatalogue.current===catalogue)return;
     const controller=new AbortController();
@@ -382,7 +427,7 @@ export default function QuotationEditor({projectId,quotationId,projectName,rooms
       const current=docRef.current;if(!current?.lines.length)throw Error('Добавьте позиции для выгрузки в Word');
       const issues=current.lines.flatMap((line,index)=>{const issue=decimalIssue(line.quantity,.001,1000000,3,true);return issue?['Строка КП № '+(index+1)+' — Количество: '+issue]:[];});
       if(issues.length){focusError.current=true;throw Error(issues.slice(0,50).join('; '));}
-      const payload={number:current.number,room_layout:current.room_layout,plan_sync:current.plan_sync,plan_snapshot_ids:current.plan_snapshot_ids,excluded_plan_ids:current.excluded_plan_ids,plan_frame_snapshot_keys:current.plan_frame_snapshot_keys,excluded_frame_keys:current.excluded_frame_keys,plan_frame_snapshot_ids:current.plan_frame_snapshot_ids,excluded_frame_ids:current.excluded_frame_ids,lines:current.lines.map(({id,name,manufacturer,room,quantity,unit,type_id,source_key,source_signature,source_ids,source_frame_ids,frame_variant,quantity_override})=>({id,name,manufacturer,room,quantity,unit,type_id,source_key,source_signature,source_ids,source_frame_ids,frame_variant,quantity_override}))};
+      const payload={number:current.number,room_aliases:current.room_aliases,room_layout:current.room_layout,plan_sync:current.plan_sync,plan_snapshot_ids:current.plan_snapshot_ids,excluded_plan_ids:current.excluded_plan_ids,plan_frame_snapshot_keys:current.plan_frame_snapshot_keys,excluded_frame_keys:current.excluded_frame_keys,plan_frame_snapshot_ids:current.plan_frame_snapshot_ids,excluded_frame_ids:current.excluded_frame_ids,lines:current.lines.map(({id,name,manufacturer,room,room_group_only,overrides,quantity,unit,type_id,source_key,source_signature,source_ids,source_frame_ids,frame_variant,quantity_override})=>({id,name,manufacturer,room,room_group_only:room_group_only||overrides?.includes('room'),quantity,unit,type_id,source_key,source_signature,source_ids,source_frame_ids,frame_variant,quantity_override}))};
       const response=await apiFetch('/api'+base+'/sku.docx',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
       const url=URL.createObjectURL(await response.blob()),link=document.createElement('a');
       link.href=url;link.download='SKU-КП-'+(current.number||'без-номера').replace(/[^a-zа-яё0-9_-]/gi,'-')+'.docx';
@@ -499,16 +544,23 @@ export default function QuotationEditor({projectId,quotationId,projectName,rooms
         {quoteTool==='positions'&&!standalone&&<div className="quotation-room-actions"><ToolButton icon="room" disabled={busy} onClick={()=>void setRoomLayout('rooms')}>Распределить по помещениям</ToolButton>{doc.room_layout!=='combined'&&<ToolButton icon="layers" disabled={busy} onClick={()=>void setRoomLayout('combined')}>Объединить помещения</ToolButton>}<small>{doc.room_layout==='combined'?'Общее КП':doc.room_layout==='rooms'?'По помещениям плана':'Сохранённая разбивка по помещениям'}</small></div>}
         <label>Строк на странице<SearchSelect aria-label="Строк на странице КП" value={linePageSize} onChange={event=>{setLinePageSize(Number(event.target.value));setLinePage(0);}}>{[25,50,100,200,500].map(size=><option key={size} value={size}>{size}</option>)}</SearchSelect></label>
       </div>}
-      {quoteTool==='positions'&&<>{bulkLines.length>0&&<div className="bulk-selection-tools"><span className="bulk-selection-count">Выбрано: {bulkLines.length}</span>{bulkLines.length>0&&<button type="button" onClick={()=>setSelectedLineIds(new Set())}>Снять выделение позиций КП</button>}</div>}{bulkLines.length>0&&<BulkEditor key={base} count={bulkLines.length} fields={bulkFields} mixed={bulkMixed} busy={busy} onApply={applyQuoteProperties} onIssuesChange={setQuoteBulkIssues} onDirtyChange={setQuoteBulkDirty}/>}</>}
+      {quoteTool==='positions'&&<>{bulkLines.length>0&&<div className="bulk-selection-tools"><span className="bulk-selection-count">Выбрано: {bulkLines.length}</span>{bulkLines.length>0&&<><ToolButton icon="trash" disabled={busy} onClick={()=>removeRows(selectedLineIds)}>Удалить выбранные из КП</ToolButton><SearchSelect aria-label="Помещение для выбранных позиций КП" value={selectionRoom} onChange={event=>setSelectionRoom(event.target.value)}><option value="">Выберите помещение</option>{roomChoices.map(room=><option key={room} value={room}>{room}</option>)}</SearchSelect><ToolButton icon="room" disabled={busy||!selectionRoom} onClick={()=>change(current=>({...current,lines:putRowsInRoom(current.lines,selectedLineIds,selectionRoom)}),true)}>Перенести в помещение</ToolButton></>}{bulkLines.length>0&&<button type="button" onClick={()=>setSelectedLineIds(new Set())}>Снять выделение позиций КП</button>}</div>}{bulkLines.length>0&&<BulkEditor key={base} count={bulkLines.length} fields={bulkFields} mixed={bulkMixed} busy={busy} onApply={applyQuoteProperties} onIssuesChange={setQuoteBulkIssues} onDirtyChange={setQuoteBulkDirty}/>}</>}
       {quoteTool==='positions'&&<div className="quotation-positions-body">
       <div ref={tableWrap} className="quotation-table-wrap"><table className="quotation-table"><thead><tr><th><label className="quote-select-all" title={"Выбрать все найденные позиции · "+filteredLines.length}><input type="checkbox" aria-label="Выбрать все найденные позиции КП" checked={Boolean(filteredLines.length)&&filteredLines.every(({line})=>selectedLineIds.has(line.id))} disabled={busy} onChange={event=>{const checked=event.target.checked;setSelectedLineIds(current=>{const next=new Set(current);for(const {line} of filteredLines)if(checked)next.add(line.id);else next.delete(line.id);return next;});}}/>Позиция / товар</label></th><th>Кол-во</th><th>Ед.</th><th>Цена</th><th>Валюта</th><th className="quotation-discount-heading"><label className="quotation-global-discount" title="Применяется к строкам без индивидуальной скидки. В PDF для клиента скидки отключены."><span className="quotation-discount-label">Скидка, %<small>Общая</small></span><DecimalInput aria-label="Общая скидка КП" disabled={busy} min="0" max="100" step=".01" value={doc.global_discount} onChange={e=>change(q=>({...q,global_discount:e.target.value}))}/></label></th><th>Сумма</th><th></th></tr></thead>
         <tbody>{visibleLines.map(({line,index},visibleIndex)=>{
           const group=normalizeRoom(line.room),showGroup=grouped&&(visibleIndex===0||normalizeRoom(visibleLines[visibleIndex-1].line.room)!==group);
-          return <Fragment key={line.id}>{showGroup&&<tr data-quote-group={group}><th colSpan={8}><span>{group||'Без помещения'}</span></th></tr>}
+          const {members,selected:roomSelected}=roomGroups.get(group)!;
+          return <Fragment key={line.id}>{showGroup&&<tr data-quote-group={group} onDragOver={event=>rowDragOver(event,line.id)} onDrop={event=>roomDrop(event,group)}><th colSpan={8}><div className="quote-room-heading">
+            <label><input type="checkbox" aria-label={'Выбрать все позиции помещения '+(group||'Без помещения')} ref={node=>{if(node)node.indeterminate=roomSelected>0&&roomSelected<members.length;}} disabled={busy} checked={Boolean(members.length)&&roomSelected===members.length} onChange={event=>selectRoom(group,event.target.checked)}/><span>{group||'Без помещения'}</span><small>{members.length} поз.</small></label>
+            <button type="button" className="quote-drag-handle" draggable={!busy} disabled={busy} aria-label={'Перетащить помещение '+(group||'Без помещения')} onDragStart={event=>{selectRoom(group,true);beginRowsDrag(event,members.map(item=>item.id),'room');}} onDragEnd={endDrag}><ActionIcon name="grip"/></button>
+            <button type="button" disabled={busy} aria-label={'Редактировать помещение '+(group||'Без помещения')} onClick={()=>openRoomEditor(group,'rename')}>Изменить</button>
+            <button type="button" disabled={busy||!roomTargets.some(room=>room!==group)} aria-label={'Объединить помещение '+(group||'Без помещения')} onClick={()=>openRoomEditor(group,'merge')}>Объединить…</button>
+            <button type="button" disabled={busy} aria-label={'Удалить позиции помещения '+(group||'Без помещения')} onClick={()=>removeRows(new Set(members.map(item=>item.id)))}><ActionIcon name="trash"/>Удалить</button>
+          </div></th></tr>}
         <tr data-quote-line={line.id} data-bulk-selected={selectedLineIds.has(line.id)} className={(activeLineId===line.id?'quote-row-active ':'')+(draggedId===line.id?'quote-row-dragging ':'')+(dropTarget?.id===line.id?(dropTarget.after?'quote-drop-after':'quote-drop-before'):'')}
           onFocusCapture={()=>{setActiveLineId(line.id);setEditingLineId(line.id);}} onBlurCapture={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null))setEditingLineId(null);}} data-image-target onDragOver={event=>rowDragOver(event,line.id)} onDrop={event=>rowDrop(event,line.id)} onPasteCapture={event=>imagePaste(event,file=>void upload(file,image=>editLine(line.id,{image})))}>
           <td><div className="quotation-line-name"><input className="quote-row-check" type="checkbox" aria-label={"Выбрать строку КП "+(index+1)} disabled={busy} checked={selectedLineIds.has(line.id)} onChange={()=>toggleQuoteLine(line.id)}/><button type="button" className="quote-drag-handle" draggable={!busy} disabled={busy} aria-label={'Перетащить строку '+(index+1)} title="Перетащите для перемещения. Ctrl+↑ / Ctrl+↓ — на одну позицию."
-            onDragStart={event=>{if(busy){event.preventDefault();return;}event.stopPropagation();dragSource.current=line.id;dragY.current=event.clientY;setDraggedId(line.id);setActiveLineId(line.id);event.dataTransfer.effectAllowed='move';event.dataTransfer.setData(QUOTE_LINE_DRAG,JSON.stringify({base,id:line.id}));}}
+            onDragStart={event=>beginRowsDrag(event,selectedLineIds.has(line.id)&&selectedLineIds.size>1?doc.lines.filter(item=>selectedLineIds.has(item.id)).map(item=>item.id):[line.id])}
             onDragEnd={endDrag} onKeyDown={event=>{if((event.ctrlKey||event.metaKey)&&['ArrowUp','ArrowDown'].includes(event.key)){event.preventDefault();const target=doc.lines[index+(event.key==='ArrowUp'?-1:1)];if(target){moveLine(line.id,target.id,event.key==='ArrowDown');setLinePage(Math.floor((index+(event.key==='ArrowUp'?-1:1))/linePageSize));requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>(`[data-quote-line="${CSS.escape(line.id)}"] .quote-drag-handle`)?.focus());}}}}><ActionIcon name="grip"/><small>{index+1}</small></button>
             {line.image&&<img src={line.image} alt=""/>}<div><ProductSearchInput className="quotation-name-input" title="Введите название или артикул и выберите товар из базы" aria-label={"Наименование строки "+(index+1)} value={line.name} productId={line.product_id} options={productOptions(line)} disabled={busy} onChange={name=>editLine(line.id,{name})} onChoose={id=>void bind(line.id,id)}/></div></div>
             <div className="quotation-row-meta"><ProductSearchInput aria-label={"Артикул строки "+(index+1)} placeholder="Артикул · поиск товара" maxLength={200} title="Введите артикул или название и выберите товар из базы" value={line.sku} productId={line.product_id} options={productOptions(line)} disabled={busy} onChange={sku=>editLine(line.id,{sku})} onChoose={id=>void bind(line.id,id)}/>
@@ -571,6 +623,15 @@ export default function QuotationEditor({projectId,quotationId,projectName,rooms
       <ToolButton icon="save" disabled={busy||!dirty} onClick={()=>void work(async()=>{await saveCurrent();setMessage('КП сохранено');})}>Сохранить изменения КП</ToolButton>
       <ToolButton icon="sku" title="Word: наименования, бренды и количество без цен" disabled={busy||!doc.lines.length} onClick={()=>void downloadSku()}>Сделать SKU</ToolButton>
     </div>
+    {roomEditor&&<QuoteDialog title="Редактирование помещения КП" busy={busy} onClose={()=>setRoomEditor(null)}>
+      <h2>{roomEditor.mode==='merge'?'Объединить помещения':'Название помещения'}</h2><p>Группировка коммерческого предложения. Контуры и расположение объектов на плане сохраняются.</p>
+      {roomEditor.mode==='merge'&&<><label>Объединить с помещением<SearchSelect aria-label="Помещение для объединения" value={roomEditor.target} onChange={event=>setRoomEditor({...roomEditor,target:event.target.value})}>{roomTargets.filter(room=>room!==roomEditor.source).map(room=><option key={room} value={room}>{room}</option>)}</SearchSelect></label><fieldset><legend>Название объединённого помещения</legend>
+        <label><input type="radio" name="room-name-choice" checked={roomEditor.choice==='source'} onChange={()=>setRoomEditor({...roomEditor,choice:'source'})}/>Оставить «{roomEditor.source||'Без помещения'}»</label>
+        <label><input type="radio" name="room-name-choice" checked={roomEditor.choice==='target'} onChange={()=>setRoomEditor({...roomEditor,choice:'target'})}/>Оставить «{roomEditor.target}»</label>
+        <label><input type="radio" name="room-name-choice" checked={roomEditor.choice==='custom'} onChange={()=>setRoomEditor({...roomEditor,choice:'custom'})}/>Указать новое название</label></fieldset></>}
+      {(roomEditor.mode==='rename'||roomEditor.choice==='custom')&&<label>Название<input aria-label="Новое название помещения КП" maxLength={500} value={roomEditor.name} onChange={event=>setRoomEditor({...roomEditor,name:event.target.value})}/></label>}
+      {error&&<p role="alert" className="catalog-error">{error}</p>}<div className="quotation-line-actions"><ToolButton icon="check" disabled={busy} onClick={saveRoomEditor}>Применить помещения КП</ToolButton><button type="button" disabled={busy} onClick={()=>setRoomEditor(null)}>Отмена</button></div>
+    </QuoteDialog>}
     {newProduct && <QuoteDialog title="Новый товар из КП" busy={busy||productImageBusy} onClose={closeNewProduct}>
       <h2>{newProduct.existingId?"Редактирование товара в общей базе":"Новый товар в базу"}</h2><p>{standalone ? "Товар сохранится в общем каталоге и строке КП." : "Товар сохранится в общем каталоге и будет привязан к этой строке и её объектам на плане."}</p>
       {newProduct.existingId&&!catalogue.products.find(item=>item.id===newProduct.existingId)?.active&&<p className="hint">Товар находится в архиве. Сохранение восстановит его в общей базе.</p>}

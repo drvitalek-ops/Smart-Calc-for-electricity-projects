@@ -18,7 +18,7 @@ const frontend=process.env.FRAME_TEST_FRONTEND||'http://127.0.0.1:5174',backend=
  await actions.getByRole('button',{name:'Распределить по помещениям',exact:true}).click();
  await waitUntil(async()=>await rows.count()===2,'Split actual room rows');
  let quote=await checked(await api.get(base+`/projects/${pid}/quotation`));assert.equal(quote.room_layout,'rooms');assert.deepEqual(quote.lines.map(line=>[line.room,Number(line.quantity)]),[['Кухня',2],['Спальня',3]]);assert.equal(quote.partner.totals.RUB.total,'450.00');assert.ok(quote.lines.every(line=>line.manufacturer==='Мой бренд'&&Number(line.unit_price)===100&&Number(line.discount)===10));
- assert.ok((await editor.locator('[data-quote-group]').allTextContents()).some(text=>text.includes('Кухня')));
+ assert.ok((await editor.locator('[data-quote-group] .quote-room-heading>label>span').allTextContents()).some(text=>text.includes('Кухня')));
  await page.screenshot({path:process.env.QUOTE_ROOMS_SCREENSHOT||'/tmp/quotation-room-layout.png'});
  await actions.getByRole('button',{name:'Объединить помещения',exact:true}).click();await waitUntil(async()=>await rows.count()===1,'Combine room rows');
  quote=await checked(await api.get(base+`/projects/${pid}/quotation`));assert.equal(quote.room_layout,'combined');assert.equal(quote.lines[0].room,'');assert.equal(Number(quote.lines[0].quantity),5);assert.equal(quote.partner.totals.RUB.total,'450.00');

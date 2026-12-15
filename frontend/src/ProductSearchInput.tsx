@@ -34,9 +34,11 @@ export default function ProductSearchInput({value,productId,options,onChange,onC
   return <span ref={root} className="search-input product-search-input"><input {...props} ref={input} value={value}
     role="combobox" aria-autocomplete="list" autoComplete="off" aria-expanded={open} aria-controls={open?id:undefined}
     aria-activedescendant={open&&filtered[active]?id+'-'+active:undefined}
-    onFocus={event=>{props.onFocus?.(event);event.currentTarget.select();show();}} onClick={()=>{if(!open){input.current?.select();show();}}}
+    onFocus={props.onFocus}
+    onPointerDown={event=>{props.onPointerDown?.(event);if(event.button===0)setOpen(false);}}
+    onCopy={event=>{setOpen(false);props.onCopy?.(event);}} onCut={event=>{setOpen(false);props.onCut?.(event);}}
     onBlur={event=>{props.onBlur?.(event);setOpen(false);}}
-    onChange={event=>{onChange(event.target.value);show(event.target.value);}}
+    onChange={event=>{onChange(event.target.value);if(event.target.value.trim())show(event.target.value);else setOpen(false);}}
     onKeyDown={event=>{
       props.onKeyDown?.(event);if(event.defaultPrevented)return;
       if(event.key==='Escape'&&open){event.preventDefault();event.stopPropagation();setOpen(false);}

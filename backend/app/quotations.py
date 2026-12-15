@@ -63,6 +63,7 @@ class QuoteLine(BaseModel):
     ip: str = Field(default='',max_length=16)
     manufacturer: str = Field(default='',max_length=500)
     room: str = Field(default='',max_length=500)
+    room_group_only:bool=False
     description: str = Field(default='',max_length=2000)
     comment: str = Field(default='',max_length=2000)
     quantity: RussianDecimal = Field(default=1,gt=0,le=1000000,max_digits=10,decimal_places=3,allow_inf_nan=False)
@@ -154,6 +155,21 @@ class QuoteStyle(BaseModel):
 
 
 class QuoteInput(BaseModel):
+    room_aliases:dict[str,str]=Field(default_factory=dict,max_length=1000)
+    @field_validator('room_aliases')
+    @classmethod
+    def validate_room_aliases(cls,value):
+        if any(len(key)>500 or len(name)>500 for key,name in value.items()):
+            raise ValueError('Укажите название группы длиной до 500 символов')
+        result={key.strip():name.strip() for key,name in value.items() if key.strip()!=name.strip()}
+        for key in result:
+            seen={key};name=result[key]
+            while name in result:
+                if name in seen:raise ValueError('Названия групп помещений образуют замкнутую цепочку')
+                seen.add(name);name=result[name]
+            result[key]=name
+        return result
+
     catalog_links_version:int=Field(default=0,ge=0,le=1)
     catalog_link_issues:dict[str,str]=Field(default_factory=dict,max_length=5000)
     apply_to_plan:bool=Field(default=False,exclude=True)
@@ -441,7 +457,7 @@ def import_lines(db,pid,quote):
     used_ids=set()
     lines=[]
     from .quotation_rooms import calculated_rows
-    calculated=calculated_rows(db,pid,quote.room_layout)
+    calculated=calculated_rows(db,pid,quote.room_layout,quote.room_aliases)
     for candidate in previous.values():
         if candidate.quantity_override is None or not candidate.source_ids: continue
         matching=[row for row in calculated if set(candidate.source_ids).intersection(row.get('element_ids',[]))]
@@ -555,7 +571,7 @@ def sync_plan_quantities(db,pid,quote,*,update_signatures=False,coalesce=True):
     if quote.plan_snapshot_ids is not None:excluded.update(set(quote.plan_snapshot_ids)-represented)
     excluded.difference_update(represented);quote.excluded_plan_ids=sorted(excluded)
     from .quotation_rooms import calculated_rows,represented_frames,filter_frame_ids
-    rows=calculated_rows(db,pid,quote.room_layout)
+    rows=calculated_rows(db,pid,quote.room_layout,quote.room_aliases)
     from .quotation_frames import attach_legacy,sync_frames,legacy_excluded_ids
     legacy_excluded=legacy_excluded_ids(rows,quote.excluded_frame_keys) if quote.plan_frame_snapshot_ids is None else set()
     attach_legacy(linked,rows,quote.excluded_frame_keys,legacy_excluded)
@@ -638,6 +654,8 @@ def sync_plan_quantities(db,pid,quote,*,update_signatures=False,coalesce=True):
     inherit_prices(quote)
     from .plan_products import sync_plan_products
     sync_plan_products(db,pid,quote)
+    from .quotation_rooms import sync_room_groups
+    sync_room_groups(db,pid,quote,elements)
     if coalesce:
         from .quotation_grouping import merge_identical_lines
         merge_identical_lines(quote)
@@ -918,6 +936,7 @@ def preview_page(body:QuoteInput,mode:Literal['client','partner']='client',page:
 
 
 class SkuLine(BaseModel):
+    room_group_only:bool=False
     room:str=Field(default='',max_length=500)
     manufacturer:str=Field(default='',max_length=500)
     id:str=Field(min_length=1,max_length=80)
@@ -941,6 +960,11 @@ class SkuLine(BaseModel):
 
 
 class SkuInput(BaseModel):
+    room_aliases:dict[str,str]=Field(default_factory=dict,max_length=1000)
+    @field_validator('room_aliases')
+    @classmethod
+    def sku_room_aliases(cls,value):
+        return QuoteInput.validate_room_aliases(value)
     plan_sync:bool|None=None
     plan_snapshot_ids:list[Annotated[int,Field(gt=0)]]|None=Field(default=None,max_length=100000)
     excluded_plan_ids:list[Annotated[int,Field(gt=0)]]=Field(default_factory=list,max_length=100000)
@@ -976,7 +1000,7 @@ def draft_sku(body:SkuInput,db:DbSession=Depends(session),scope:tuple=Depends(qu
     # Build a price-free document: financial fields and images are never read.
     stored=db.get(StandaloneQuotation if standalone else Quotation,pid)
     layout=body.room_layout or (stored.content.get('room_layout','legacy') if stored else 'combined')
-    quote=QuoteInput(number=body.number,room_layout=layout,plan_sync=body.plan_sync,plan_snapshot_ids=body.plan_snapshot_ids,excluded_plan_ids=body.excluded_plan_ids,plan_frame_snapshot_keys=body.plan_frame_snapshot_keys,excluded_frame_keys=body.excluded_frame_keys,plan_frame_snapshot_ids=body.plan_frame_snapshot_ids,excluded_frame_ids=body.excluded_frame_ids,lines=[QuoteLine.model_validate(line.model_dump()) for line in body.lines])
+    quote=QuoteInput(number=body.number,room_layout=layout,room_aliases=body.room_aliases,plan_sync=body.plan_sync,plan_snapshot_ids=body.plan_snapshot_ids,excluded_plan_ids=body.excluded_plan_ids,plan_frame_snapshot_keys=body.plan_frame_snapshot_keys,excluded_frame_keys=body.excluded_frame_keys,plan_frame_snapshot_ids=body.plan_frame_snapshot_ids,excluded_frame_ids=body.excluded_frame_ids,lines=[QuoteLine.model_validate({**line.model_dump(),'overrides':['room'] if line.room_group_only else []}) for line in body.lines])
     if standalone:validate_standalone(quote)
     else:sync_plan_quantities(db,pid,quote,coalesce=False)
     return sku_file(quote)

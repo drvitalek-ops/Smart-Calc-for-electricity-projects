@@ -35,6 +35,7 @@ def merge_identical_lines(quote):
         if base!=sum(bases) or money(base*percent/100)!=sum(money(value*percent/100) for value in bases):
             continue
         merged=previous.model_copy(deep=True);merged.quantity=quantity
+        merged.room_group_only=any(item.room_group_only for item in members)
         merged.overrides=sorted({field for item in members for field in item.overrides})
         if merged.source_key:
             merged.calculated_quantity=calculated

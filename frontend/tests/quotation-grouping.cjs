@@ -18,7 +18,7 @@ const front=process.env.FRAME_TEST_FRONTEND||'http://127.0.0.1:5174',back=proces
  const index=quote.lines.findIndex(l=>l.product_id===product.id)+1;assert.equal(Number(await editor.getByLabel('Количество строки '+index,{exact:true}).inputValue()),6);await editor.getByLabel('Скидка строки '+index,{exact:true}).fill('10');
  await actions.getByRole('button',{name:'Распределить по помещениям',exact:true}).click();await waitUntil(async()=>(await checked(await api.get(base+`/projects/${pid}/quotation`))).room_layout==='rooms','Room distribution saved');
  quote=await checked(await api.get(base+`/projects/${pid}/quotation`));rows=quote.lines.filter(l=>l.product_id===product.id);assert.deepEqual(rows.map(l=>[l.room,Number(l.quantity)]),[['Кухня',3],['Спальня',3]]);assert.equal(quote.partner.totals.RUB.total,'540.00');
- assert.deepEqual((await editor.locator('[data-quote-group]').allTextContents()).map(t=>t.trim()),['Кухня','Спальня']);
+ assert.deepEqual((await editor.locator('[data-quote-group] .quote-room-heading>label>span').allTextContents()).map(t=>t.trim()),['Кухня','Спальня']);
  await actions.getByRole('button',{name:'Объединить помещения',exact:true}).click();await waitUntil(async()=>(await checked(await api.get(base+`/projects/${pid}/quotation`))).room_layout==='combined','Combined quote saved');
  quote=await checked(await api.get(base+`/projects/${pid}/quotation`));rows=quote.lines.filter(l=>l.product_id===product.id);assert.equal(rows.length,1);assert.equal(Number(rows[0].quantity),6);assert.equal(quote.partner.totals.RUB.total,'540.00');
  // Bind before merging: matching free text must not assign a good to another

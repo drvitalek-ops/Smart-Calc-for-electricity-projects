@@ -16,7 +16,8 @@ import {planGroup,layerGroups,displayedElement} from "./planGroups";
 import {useDesktopState} from "./desktopBridge";
 import usePlanWindow from "./usePlanWindow";
 import RoomLabels from "./RoomLabels";
-import useProjectView,{readProjectView} from "./useProjectView";
+import RoomTransfer,{type RoomTransferResult} from "./RoomTransfer";
+import useProjectView,{readProjectView,copyProjectPageView} from "./useProjectView";
 import DesktopCaption,{isDesktop,captionPointer,captionDoubleClick} from "./DesktopCaption";
 import usePlanCamera from "./usePlanCamera";
 import PlanStatusBar,{type PlanStatusHandle} from "./PlanStatusBar";
@@ -480,7 +481,7 @@ function SettingsDialog({onClose,onBusyChange,backupBlocked=false,returnFocus}:{
     <section id="settings-rollback" tabIndex={-1} className="settings-backup"><div className="settings-heading"><ActionIcon name="undo"/><div><h3>Откат версии</h3><p>При обновлении предыдущий выпуск сохраняется отдельно. Для возврата к v1.0.64 используйте копию данных до обновления.</p></div></div>
       {info?.rollback_version&&<><p className="hint">На компьютере сохранена версия {info.rollback_version}{info.rollback_has_data?' и копия данных перед обновлением':''}.</p><button type="button" disabled={opening} onClick={()=>void(async()=>{if(!info)return;setOpening(true);setError('');try{await api('/settings/open-rollback-folder','POST',{instance:info.instance});setMessage('Папка предыдущей версии открыта. Закройте приложение и запустите Start-previous-version.cmd.');}catch(error){setError(errorMessage(error,'Не удалось открыть папку'));}finally{setOpening(false);}})()}><ActionIcon name="folder" className="tool-icon"/> Открыть папку предыдущей версии</button></>}
       <p className="hint">Для отката закройте калькулятор и запустите предыдущий EXE либо Start-previous-version.cmd из его папки. Если нужно вернуть данные на момент обновления, сохраните текущую папку data и замените её копией из папки предыдущей версии.</p>
-      <a href="https://github.com/drvitalek-ops/Smart-Calc-for-electricity-projects/releases/tag/v1.0.72" target="_blank" rel="noreferrer">Открыть релиз v1.0.72</a>
+      <a href="https://github.com/drvitalek-ops/Smart-Calc-for-electricity-projects/releases/tag/v1.0.73" target="_blank" rel="noreferrer">Открыть релиз v1.0.73</a>
       {info?.rollback_warning&&<p role="alert" className="catalog-error">Не удалось создать автоматическую копию данных: {info.rollback_warning}. Создайте полную копию ZIP или сохраните папку data вручную.</p>}
     </section>
     <div id="settings-transfer" tabIndex={-1} className="transfer-instructions"><h3>Как перенести всё</h3><ol>
@@ -2080,6 +2081,7 @@ export default function App() {
     return x2>=planWindow.x1&&x1<=planWindow.x2&&y2>=planWindow.y1&&y1<=planWindow.y2;
   }),[visibleElements,planWindow,pageMap,selectionSet]);
   const denseLabels=adaptiveLabels&&(zoom<.8||renderedElements.length>500);
+  useEffect(()=>{setRoomId(current=>{if(current===null)return current;const room=project?.rooms.find(item=>item.id===current);if(!room)return null;if(room.page_id===null||room.page_id===pageId)return current;return project?.rooms.find(item=>item.page_id===pageId&&item.name===room.name)?.id??null;});},[pageId,project?.rooms]);
   const pageRooms=useMemo(()=>project?.rooms.filter(room=>room.page_id===pageId&&room.polygon&&room.polygon.length>=3)??[],[project?.rooms,pageId]);
   const unframedItems=useMemo(()=>project?.elements.filter(item=>isElectrical(typeMap.get(item.type_id))&&!item.parameters.frame_group)??[],[project?.elements,typeMap]);
   const unframedSet=useMemo(()=>new Set(highlightUnframed?unframedItems.map(item=>item.id):[]),[highlightUnframed,unframedItems]);
@@ -2362,7 +2364,7 @@ export default function App() {
                       }
                     >
                       <option value="">Без помещения</option>
-                      {project.rooms.map((r) => (
+                      {project.rooms.filter(r=>r.page_id===null||r.page_id===pageId||r.id===roomId).map((r) => (
                         <option key={r.id} value={r.id}>
                           {r.name}
                           {r.wet ? " · влажная зона" : ""}
@@ -2456,7 +2458,7 @@ export default function App() {
                           ◇ Область помещения
                         </ToolButton>
                       ))}
-</div>{roomMode&&<><label>Название помещения<input aria-label="Название контура помещения" maxLength={200} value={roomName} onChange={event=>setRoomName(event.target.value)}/></label><label className="check"><input type="checkbox" checked={wet} onChange={event=>setWet(event.target.checked)}/>Влажная зона</label><p className="hint">Отмечайте углы на плане. Первая точка или Enter замыкает контур. Ctrl+Z отменяет точку.</p></>}{!roomMode&&<details open>
+</div>{!roomMode&&<RoomTransfer key={project.id} project={project} pageId={pageId} disabled={busy} onBusyChange={setBusy} onTransfer={async body=>{const result=await api<RoomTransferResult>(`/projects/${project.id}/rooms/transfer`,'POST',body);if(body.copy_display)copyProjectPageView(project.id,body.source_page_id,body.target_page_ids);await refresh(project.id);return result;}}/>}{roomMode&&<><label>Название помещения<input aria-label="Название контура помещения" maxLength={200} value={roomName} onChange={event=>setRoomName(event.target.value)}/></label><label className="check"><input type="checkbox" checked={wet} onChange={event=>setWet(event.target.checked)}/>Влажная зона</label><p className="hint">Отмечайте углы на плане. Первая точка или Enter замыкает контур. Ctrl+Z отменяет точку.</p></>}{!roomMode&&<details open>
                     <summary>Добавить помещение</summary>
                     <form
                       onSubmit={(e) => {
@@ -2632,7 +2634,7 @@ export default function App() {
                           }
                         >
                           <option value="">Без помещения</option>
-                          {project.rooms.map((r) => (
+                          {project.rooms.filter(r=>r.page_id===null||r.page_id===selected.page_id||r.id===selected.room_id).map((r) => (
                             <option key={r.id} value={r.id}>
                               {r.name}
                             </option>
@@ -4011,7 +4013,7 @@ export default function App() {
         </>
       )}
       <footer>
-        <span>SMART HOME CALC / 1.0.73</span>
+        <span>SMART HOME CALC / 1.0.74</span>
         <span>
           {busy ? "Сохранение…" : "Офлайн-режим · данные на этом компьютере"}
         </span>

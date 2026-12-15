@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	launcherVersion = "1.0.73"
+	launcherVersion = "1.0.74"
 	desktopHostName = "SmartHomeCalc.Desktop.exe"
 	backendName     = "SmartHomeCalc.Backend.exe"
 )

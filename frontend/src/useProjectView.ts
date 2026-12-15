@@ -10,6 +10,9 @@ export function readProjectView(id:number):Saved{
   return {version:1,settings:{},pages:{}};
 }
 function valid(camera:Camera|undefined){return camera&&Number.isFinite(camera.zoom)&&camera.zoom>=.1&&camera.zoom<=16&&Number.isFinite(camera.x)&&Number.isFinite(camera.y);}
+export function copyProjectPageView(projectId:number,source:number,targets:number[]){
+  window.dispatchEvent(new CustomEvent('workspace-copy-page-view',{detail:{projectId,source,targets}}));
+}
 /** Scroll samples stay in refs; saving a camera never renders the drawing. */
 export default function useProjectView(props:{projectId:number|null;pageId:number|null;active:boolean;zoom:number;setZoom:(value:number)=>void;viewport:RefObject<HTMLDivElement|null>;sheet:RefObject<HTMLDivElement|null>;settings:Settings;initialSettings?:Settings;onSaveError:(message:string)=>void;restore:(value:Settings)=>void}){
   const latest=useRef(props);latest.current=props;
@@ -34,6 +37,23 @@ export default function useProjectView(props:{projectId:number|null;pageId:numbe
     if(body!==sync.sent&&body!==sync.pending){sync.pending=body;clearTimeout(sync.timer);sync.timer=window.setTimeout(()=>send(current),400);}
     if(immediate)send(current);
   }
+  useLayoutEffect(()=>{
+    const copy=(event:Event)=>{
+      const {projectId,source,targets}=(event as CustomEvent<{projectId:number;source:number;targets:number[]}>).detail;
+      const current=state.current,p=latest.current;if(!current?.ready||current.project!==projectId)return;
+      sample();const camera=current.saved.pages[String(source)];if(!valid(camera))return;
+      for(const id of targets)current.saved.pages[String(id)]={...camera};
+      try{localStorage.setItem(key(projectId),JSON.stringify(current.saved));}catch{}
+      if(!targets.includes(current.page))return;
+      current.ready=false;p.setZoom(camera.zoom);
+      frame.current=requestAnimationFrame(()=>{
+        const view=latest.current.viewport.current,paper=latest.current.sheet.current;
+        if(view&&paper){const a=view.getBoundingClientRect(),b=paper.getBoundingClientRect();view.scrollLeft+=b.left+camera.x*b.width-a.left-view.clientWidth/2;view.scrollTop+=b.top+camera.y*b.height-a.top-view.clientHeight/2;}
+        current.ready=true;write();
+      });
+    };
+    window.addEventListener('workspace-copy-page-view',copy);return()=>window.removeEventListener('workspace-copy-page-view',copy);
+  },[]);
   useLayoutEffect(()=>{
     const {projectId,pageId,active}=props;if(!projectId||!pageId||!active){write();return;}
     const previous=state.current,changedProject=previous?.project!==projectId;

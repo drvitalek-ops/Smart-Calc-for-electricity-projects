@@ -119,6 +119,7 @@ jobs:
           node frontend/tests/frames.cjs
           node frontend/tests/power-supplies.cjs
           node frontend/tests/rooms.cjs
+          FRAME_TEST_FRONTEND=http://127.0.0.1:5175 node frontend/tests/room-transfer.cjs
           node frontend/tests/pdf-import-settings.cjs
           node frontend/tests/workbench.cjs
           node frontend/tests/plan-drag.cjs
@@ -132,6 +133,7 @@ jobs:
           node frontend/tests/quotation-diagnostic-links.cjs
           node frontend/tests/product-sku-search.cjs
           FRAME_TEST_FRONTEND=http://127.0.0.1:5175 node frontend/tests/quotation-direct-search.cjs
+          FRAME_TEST_FRONTEND=http://127.0.0.1:5175 node frontend/tests/quotation-room-editor.cjs
           node frontend/tests/frame-products.cjs
           FRAME_TEST_FRONTEND=http://127.0.0.1:5175 node frontend/tests/frame-selection.cjs
           FRAME_TEST_FRONTEND=http://127.0.0.1:5175 node frontend/tests/device-frame-selection.cjs

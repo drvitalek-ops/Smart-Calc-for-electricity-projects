@@ -135,7 +135,7 @@ async def lifespan(app):
         from .backup_downloads import BACKUP_DOWNLOADS
         BACKUP_DOWNLOADS.clear()
 
-APP_VERSION = '1.0.73'
+APP_VERSION = '1.0.74'
 app = FastAPI(title='Smart Home Calc', version=APP_VERSION, lifespan=lifespan)
 from .errors import install_error_handlers, exception_message
 install_error_handlers(app)
@@ -1986,6 +1986,8 @@ from .quotations import router as quotations_router
 app.include_router(quotations_router)
 from .plan_products import router as plan_products_router
 app.include_router(plan_products_router)
+from .room_transfer import router as room_transfer_router
+app.include_router(room_transfer_router)
 
 STATIC_DIR = Path(os.getenv(
     'STATIC_DIR',

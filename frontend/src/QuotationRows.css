@@ -24,3 +24,7 @@
 
 .quote-workspace .quotation-line-name .product-search-input>input{padding-right:57px!important}
 .quote-workspace .quotation-line-name .product-search-input>.search-input-arrow{right:28px;min-height:24px;height:24px;top:50%;transform:translateY(-50%)}
+
+.quote-room-heading,.quote-room-heading>label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.quote-room-heading>label{margin:0 auto 0 0;font-weight:600;cursor:pointer}.quote-room-heading input[type=checkbox]{width:16px;height:16px;min-height:16px;margin:0}.quote-room-heading button{font-size:10px;min-height:27px;padding:3px 7px}.quote-room-heading small{font-weight:400}.bulk-selection-tools>.search-select{width:210px}.quote-workspace [data-quote-group]>th{top:var(--quotation-table-head-height,30px)}
+
+.quote-room-heading{position:sticky;left:6px;width:calc(var(--quotation-table-view-width,100%) - 24px);max-width:100%}.quote-room-heading button{display:inline-flex;align-items:center;gap:4px}.quote-room-heading button>svg{width:15px;height:15px;flex-shrink:0}.quote-room-heading>label>span{max-width:45ch;overflow-wrap:anywhere}
